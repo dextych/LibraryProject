@@ -10,8 +10,7 @@ const basename = 'index.js';
 const db = { Sequelize, sequelize };
 
 async function initDb() {
-    const fileNames = (await readdir(__dirname)).filter(file => file.indexOf('.') !== 0 && file !== 
-    basename && file.slice(-3) === '.js');
+    const fileNames = (await readdir(__dirname)).filter(file => file.indexOf('.') !== 0 && file !== basename && file.slice(-3) === '.js');
     
     const modelsInitFunc = (await Promise.all(
         fileNames.map(async fileName => {
@@ -33,10 +32,10 @@ async function initDb() {
         db[model.name] = model
     });
 
-    db.sequelize = sequelize;
+    db.sequelize = sequelize; //для подстраховки
     db.Sequelize = Sequelize;
 
-    await sequelize.sync({force:true});
+    await sequelize.sync({alter:true});
 
     return db;
 }
