@@ -19,5 +19,8 @@
     "pg": "^8.22.0",
     "sequelize": "^6.37.8",
     "uuid": "^14.0.1"
+  },
+  "imports": {
+    "#db": "./src/infrastructure/sequelize.js"
   }
 }
