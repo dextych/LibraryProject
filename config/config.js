@@ -12,6 +12,11 @@ export const config = {
         user: process.env.DB_USER,
         password: process.env.DB_PASSWORD,
     },
+
+    jwt: {
+        secret: process.env.JWT_SECRET,
+        expires: process.env.JWT_EXPIRES_IN
+    },
     
     modelsDir: process.env.MODELS_DIR
 }

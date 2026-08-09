@@ -1,0 +1,19 @@
+export const ErrorTypes = {
+    VALIDATION: 'VALID_ERR',
+    NOT_FOUND: 'NOT_FOUND',
+    UNAUTHORIZED: 'UNAUTHORIZED',
+    FORBIDDEN: 'FORBIDDEN',
+    CONFLICT: 'CONFLICT',
+    INTERNAL: 'INTERNAL_ERR',
+    DATABASE: 'DB_ERR'
+};
+
+export const HttpStatus = {
+    VALID_ERR: 400,
+    NOT_FOUND: 404,
+    UNAUTHORIZED: 401,
+    FORBIDDEN: 403,
+    CONFLICT: 409,
+    INTERNAL_ERR: 500,
+    DB_ERR: 500
+};
