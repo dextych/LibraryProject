@@ -1,4 +1,4 @@
-import { findByName, findByEmail } from '../../repositories/user/index.js';
+import { findByName } from '../../repositories/user/index.js';
 import { hashPassword, comparePassword } from './passwordHelper.js';
 import { generateToken } from '../jwtService.js';
 import { AppError } from '../../infrastructure/errors/appError.js';

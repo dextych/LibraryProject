@@ -1,17 +1,17 @@
-import { create, findByName, findByEmail } from '../../repositories/user/index.js';
+import { create, findByName } from '../../repositories/user/index.js';
 import { hashPassword } from './passwordHelper.js';
 import { generateToken } from '../jwtService.js';
 import { AppError } from '../../infrastructure/errors/appError.js';
 
 export const userService = {
     async register(userData) {
-        const { name, email, password } = userData;
+        const { name, email, role, password } = userData;
 
         // 1. Валидация
         this.validateRegistrationData(userData);
 
         // 2. Проверка уникальности
-        await this.checkUserUniqueness(name, email);
+        await this.checkUserUniqueness(name);
 
         // 3. Хеширование пароля
         const hashedPassword = await hashPassword(password);
@@ -20,6 +20,7 @@ export const userService = {
         const user = await create({
             name,
             email,
+            role,
             password: hashedPassword
         });
 
@@ -27,6 +28,7 @@ export const userService = {
         const token = generateToken({
             userId: user.guid,
             name: user.name,
+            role: user.role,
             email: user.email
         });
 
@@ -60,24 +62,15 @@ export const userService = {
         }
     },
 
-    async checkUserUniqueness(name, email) {
+    async checkUserUniqueness(name) {
         const [existingName, existingEmail] = await Promise.all([
-            findByName(name),
-            findByEmail(email)
+            findByName(name)
         ]);
 
         if (existingName) {
             throw new AppError(
                 'Пользователь с таким ником уже есть',
                 'ERR_NAME_EXIST',
-                409
-            );
-        }
-
-        if (existingEmail) {
-            throw new AppError(
-                'Пользователь с таким email уже существует',
-                'ERR_EMAIL_EXIST',
                 409
             );
         }

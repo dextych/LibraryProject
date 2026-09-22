@@ -1,5 +1,5 @@
 import { userService } from '../../services/user/registerUserService.js';
-import { catchAsync } from '../infrastructure/errors/catchAsync.js';
+import { catchAsync } from '../../infrastructure/errors/catchAsync.js';
 
 export const register = catchAsync(async (req, res) => {
     const { user, token } = await userService.register(req.body);
@@ -11,6 +11,7 @@ export const register = catchAsync(async (req, res) => {
             user: {
                 guid: user.guid,
                 name: user.name,
+                role: user.role,
                 email: user.email
             },
             token,

@@ -21,10 +21,15 @@ export default (sequelize, DataTypes) => {
         email: {
             type: DataTypes.STRING(100),
             allowNull: false,
-            unique: true,
+            unique: false,
             validate: {
                 isEmail: true
             }
+        },
+        role: {
+            type: DataTypes.ENUM('user', 'logist', 'admin'),
+            allowNull: false,
+            defaultValue: 'user'
         },
         password: {
             type: DataTypes.STRING(100),
