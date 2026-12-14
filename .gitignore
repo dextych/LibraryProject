@@ -1,3 +1,54 @@
+# Dependencies and build output
 node_modules/
-.env
+**/node_modules/
+client/dist/
+dist/
+coverage/
 
+# Local secrets and environment files; keep example templates
+.env
+.env.*
+!.env.example
+!**/.env.example
+client/.env.local
+client/.env.*.local
+
+# User data, uploads, backups, logs, and local databases
+uploads/
+var/uploads/
+backups/
+*.log
+*.dump
+*.sql.gz
+*.sqlite
+*.sqlite3
+
+# Documentation: only the repository-root README.md is kept
+**/*.md
+!/README.md
+docs/
+docs_md/
+documentation/
+openapi.*
+*.rst
+*.adoc
+*.drawio
+*.puml
+*.plantuml
+*.mmd
+
+# Office documents and exported reports
+*.doc
+*.docx
+*.odt
+*.pdf
+*.ppt
+*.pptx
+*.xls
+*.xlsx
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

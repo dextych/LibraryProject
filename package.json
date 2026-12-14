@@ -7,20 +7,31 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "nodemon index.js"
+    "test": "node --test",
+    "dev": "nodemon index.js",
+    "start": "node index.js",
+    "db:migrate": "node src/infrastructure/migrateCommand.js",
+    "db:seed-demo": "node src/infrastructure/seedDemoData.js",
+    "admin:create": "node src/infrastructure/createInitialAdmin.js",
+    "frontend:dev": "npm --prefix client run dev",
+    "frontend:build": "npm --prefix client run build"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "fflate": "^0.8.4",
     "jsonwebtoken": "^9.0.3",
-    "nodemon": "^3.1.14",
+    "multer": "^2.5.0",
+    "pdfkit": "^0.21.0",
     "pg": "^8.22.0",
     "sequelize": "^6.37.8",
     "uuid": "^14.0.1"
   },
   "imports": {
     "#db": "./src/infrastructure/sequelize.js"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
   }
 }

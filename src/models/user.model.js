@@ -1,50 +1,41 @@
-import { DataTypes } from 'sequelize';
-
-export default (sequelize, DataTypes) => {
-    const User = sequelize.define('User', {
-        guid: {
-            type: DataTypes.UUID,
-            defaultValue: DataTypes.UUIDV4,
-            primaryKey: true,
-            unique: true
-        },
-        name: {
-            type: DataTypes.STRING(100),
-            allowNull: false,
-            unique: true,
-            validate: {
-                len: {
-                    args: [2, 100]
-                }
-            }
-        },
-        email: {
-            type: DataTypes.STRING(100),
-            allowNull: false,
-            unique: false,
-            validate: {
-                isEmail: true
-            }
-        },
-        role: {
-            type: DataTypes.ENUM('user', 'logist', 'admin'),
-            allowNull: false,
-            defaultValue: 'user'
-        },
-        password: {
-            type: DataTypes.STRING(100),
-            allowNull: false,
-            validate: {
-                notEmpty: true,
-                len: {
-                    args: [6, 100]
-                }
-            }
-        }
-    },{
-        timestamps: true,
-        tableName: 'Users',
-    });
-
-    return User;
-}
+export default (sequelize, DataTypes) => sequelize.define('User', {
+    guid: {
+        type: DataTypes.UUID,
+        field: 'id',
+        defaultValue: DataTypes.UUIDV4,
+        primaryKey: true
+    },
+    name: {
+        type: DataTypes.STRING(120),
+        allowNull: false,
+        validate: { len: [2, 120] }
+    },
+    email: {
+        type: DataTypes.STRING(254),
+        allowNull: false,
+        set(value) { this.setDataValue('email', value?.trim().toLowerCase()); },
+        validate: { isEmail: true }
+    },
+    role: {
+        type: DataTypes.STRING(20),
+        allowNull: false,
+        defaultValue: 'driver',
+        validate: { isIn: [['admin', 'logist', 'driver']] }
+    },
+    passwordHash: {
+        type: DataTypes.STRING(100),
+        field: 'password_hash',
+        allowNull: false
+    },
+    isActive: {
+        type: DataTypes.BOOLEAN,
+        field: 'is_active',
+        allowNull: false,
+        defaultValue: true
+    }
+}, {
+    tableName: 'users',
+    timestamps: true,
+    underscored: true,
+    indexes: [{ unique: true, fields: ['email'] }]
+});
