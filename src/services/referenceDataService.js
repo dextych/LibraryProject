@@ -1,5 +1,3 @@
-import db from '#db';
-import { Op } from 'sequelize';
 import { referenceRepository, referenceDefinitions } from '../repositories/reference/index.js';
 import { AppError } from '../infrastructure/errors/appError.js';
 
@@ -86,18 +84,18 @@ const validateAndNormalize = async (type, input, { creating = false, current = n
         }
         if (key === 'userGuid' && rawValue !== null) {
             validateGuid(rawValue);
-            const linkedUser = await db.User.findByPk(rawValue);
+            const linkedUser = await referenceRepository.findUser(rawValue);
             if (!linkedUser || linkedUser.role !== 'driver' || !linkedUser.isActive) {
                 throw new AppError('Можно связать только активную учетную запись с ролью «Водитель»', 'VALID_ERR', 400);
             }
-            const duplicate = await db.Driver.findOne({ where: { userGuid: rawValue } });
+            const duplicate = await referenceRepository.findDriverByUserGuid(rawValue);
             if (duplicate && duplicate.guid !== current?.guid) throw new AppError('Учетная запись уже связана с карточкой водителя', 'CONFLICT', 409);
             values[key] = rawValue;
             continue;
         }
         if (key === 'counterpartyGuid' && rawValue !== null) {
             validateGuid(rawValue);
-            const counterparty = await db.Counterparty.findByPk(rawValue);
+            const counterparty = await referenceRepository.findCounterparty(rawValue);
             if (!counterparty || counterparty.isArchived) throw new AppError('Контрагент не найден или находится в архиве', 'VALID_ERR', 400);
             values[key] = rawValue;
             continue;
@@ -144,14 +142,10 @@ export const referenceDataService = {
                 filters.counterpartyGuid = query.counterpartyGuid;
             }
             if (query.availableForTrip === 'true') {
-                const activeWhere = { status: { [Op.in]: ['planned', 'in_progress'] } };
                 if (query.excludeTripGuid) {
                     validateGuid(query.excludeTripGuid);
-                    activeWhere.guid = { [Op.ne]: query.excludeTripGuid };
                 }
-                const assigned = await db.Trip.findAll({ where: activeWhere, attributes: ['cargoGuid'], raw: true });
-                const busyCargo = [...new Set(assigned.map(trip => trip.cargoGuid))];
-                if (busyCargo.length) filters.guid = { [Op.notIn]: busyCargo };
+                Object.assign(filters, await referenceRepository.availableCargoFilter(query.excludeTripGuid));
             }
         }
         return referenceRepository.list(type, {
@@ -163,7 +157,7 @@ export const referenceDataService = {
             sortOrder,
             includeArchived: query.includeArchived === 'true',
             filters,
-            include: type === 'cargo' ? [{ model: db.Counterparty, as: 'counterparty', attributes: ['guid', 'name'] }] : []
+            include: type === 'cargo' ? referenceRepository.counterpartyInclude() : []
         });
     },
 
@@ -185,13 +179,13 @@ export const referenceDataService = {
         if (!record || record.isArchived) throw new AppError('Запись не найдена', 'NOT_FOUND', 404);
         const values = await validateAndNormalize(type, input, { current: record });
         if (type === 'cargo' && values.counterpartyGuid && values.counterpartyGuid !== record.counterpartyGuid) {
-            const linkedTrip = await db.Trip.findOne({ where: { cargoGuid: guid }, attributes: ['tripNumber'] });
+            const linkedTrip = await referenceRepository.findTripUsingCargo(guid);
             if (linkedTrip) throw new AppError('Нельзя менять контрагента груза, который уже использовался в рейсах', 'CONFLICT', 409);
         }
         if (record.status === 'on_trip' && values.status !== undefined && values.status !== 'on_trip') {
             throw new AppError('Статус ресурса нельзя менять, пока он занят активным рейсом', 'CONFLICT', 409);
         }
-        await record.update(values);
+        await referenceRepository.update(record, values);
         return record;
     },
 
@@ -206,13 +200,10 @@ export const referenceDataService = {
             counterparties: 'counterpartyGuid'
         }[type];
         if (tripField) {
-            const activeTrip = await db.Trip.findOne({
-                where: { [tripField]: guid, status: { [Op.in]: ['planned', 'in_progress'] } },
-                attributes: ['guid', 'tripNumber']
-            });
+            const activeTrip = await referenceRepository.findActiveTrip(tripField, guid);
             if (activeTrip) throw new AppError(`Нельзя архивировать запись: она используется в рейсе ${activeTrip.tripNumber}`, 'CONFLICT', 409);
         }
-        await record.update({ isArchived: true });
+        await referenceRepository.update(record, { isArchived: true });
         return record;
     }
 };

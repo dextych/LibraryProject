@@ -1,6 +1,14 @@
-import db from '#db';
-import { Op } from 'sequelize';
-import { findByEmail } from '../../repositories/user/index.js';
+import {
+    countActiveAdmins,
+    createUser,
+    findByEmail,
+    findByGuidForUpdate,
+    listUsers,
+    lockAdminUpdates,
+    revokeUserSessions,
+    updateUser
+} from '../../repositories/user/index.js';
+import { withTransaction } from '../../repositories/index.js';
 import { hashPassword } from './passwordHelper.js';
 import { AppError } from '../../infrastructure/errors/appError.js';
 
@@ -38,7 +46,7 @@ export const userService = {
         const email = input.email.trim().toLowerCase();
         if (await findByEmail(email)) throw new AppError('Пользователь с таким email уже существует', 'CONFLICT', 409);
 
-        const user = await db.User.create({
+        const user = await createUser({
             name: input.name.trim(),
             email,
             role: input.role,
@@ -51,19 +59,7 @@ export const userService = {
     async list({ page = 1, limit = 25, search = '' } = {}) {
         const parsedPage = Math.max(1, Number.parseInt(page, 10) || 1);
         const parsedLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 25));
-        const where = search ? {
-            [Op.or]: [
-                { name: { [Op.iLike]: `%${search}%` } },
-                { email: { [Op.iLike]: `%${search}%` } }
-            ]
-        } : {};
-        const result = await db.User.findAndCountAll({
-            where,
-            attributes: { exclude: ['passwordHash'] },
-            order: [['createdAt', 'DESC']],
-            limit: parsedLimit,
-            offset: (parsedPage - 1) * parsedLimit
-        });
+        const result = await listUsers({ page: parsedPage, limit: parsedLimit, search });
         return { items: result.rows.map(safeUser), total: result.count, page: parsedPage, limit: parsedLimit };
     },
 
@@ -73,9 +69,9 @@ export const userService = {
         const unknown = Object.keys(input).filter(key => !['name', 'email', 'role', 'isActive', 'password'].includes(key));
         if (unknown.length) throw new AppError('Переданы неизвестные поля пользователя', 'VALID_ERR', 400, { fields: unknown });
 
-        return db.sequelize.transaction(async transaction => {
-            await db.sequelize.query('SELECT pg_advisory_xact_lock(187011220, 1)', { transaction });
-            const user = await db.User.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        return withTransaction(async transaction => {
+            await lockAdminUpdates(transaction);
+            const user = await findByGuidForUpdate(guid, transaction);
             if (!user) throw new AppError('Пользователь не найден', 'NOT_FOUND', 404);
 
             const nextRole = input.role ?? user.role;
@@ -92,7 +88,7 @@ export const userService = {
             }
 
             if (user.role === 'admin' && user.isActive && (nextRole !== 'admin' || !nextActive)) {
-                const activeAdmins = await db.User.count({ where: { role: 'admin', isActive: true }, transaction });
+                const activeAdmins = await countActiveAdmins({ transaction });
                 if (activeAdmins <= 1) throw new AppError('В системе должен оставаться хотя бы один активный администратор', 'CONFLICT', 409);
             }
 
@@ -121,9 +117,9 @@ export const userService = {
                 updates.passwordHash = await hashPassword(input.password);
             }
 
-            await user.update(updates, { transaction });
+            await updateUser(user, updates, { transaction });
             if (input.password !== undefined || input.role !== undefined || input.isActive !== undefined) {
-                await db.RefreshSession.update({ revokedAt: new Date() }, { where: { userGuid: user.guid, revokedAt: null }, transaction });
+                await revokeUserSessions(user.guid, transaction);
             }
             return safeUser(user);
         });

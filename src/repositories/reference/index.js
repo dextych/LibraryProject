@@ -30,12 +30,52 @@ export const referenceRepository = {
         return { items: result.rows, total: result.count, page, limit };
     },
 
+    async availableCargoFilter(excludeTripGuid) {
+        const where = { status: { [Op.in]: ['planned', 'in_progress'] } };
+        if (excludeTripGuid) where.guid = { [Op.ne]: excludeTripGuid };
+        const assigned = await db.Trip.findAll({ where, attributes: ['cargoGuid'], raw: true });
+        const busyCargo = [...new Set(assigned.map(trip => trip.cargoGuid))];
+        return busyCargo.length ? { guid: { [Op.notIn]: busyCargo } } : {};
+    },
+
+    counterpartyInclude() {
+        return [{ model: db.Counterparty, as: 'counterparty', attributes: ['guid', 'name'] }];
+    },
+
     findByGuid(type, guid, options = {}) {
         return getDefinition(type).model.findByPk(guid, options);
     },
 
     create(type, values, options = {}) {
         return getDefinition(type).model.create(values, options);
+    },
+
+    update(record, values, options = {}) {
+        return record.update(values, options);
+    },
+
+    findUser(guid, options = {}) {
+        return db.User.findByPk(guid, options);
+    },
+
+    findDriverByUserGuid(userGuid, options = {}) {
+        return db.Driver.findOne({ where: { userGuid }, ...options });
+    },
+
+    findCounterparty(guid, options = {}) {
+        return db.Counterparty.findByPk(guid, options);
+    },
+
+    findTripUsingCargo(cargoGuid, options = {}) {
+        return db.Trip.findOne({ where: { cargoGuid }, attributes: ['tripNumber'], ...options });
+    },
+
+    findActiveTrip(field, guid, options = {}) {
+        return db.Trip.findOne({
+            where: { [field]: guid, status: { [Op.in]: ['planned', 'in_progress'] } },
+            attributes: ['guid', 'tripNumber'],
+            ...options
+        });
     }
 };
 

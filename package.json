@@ -12,6 +12,7 @@
     "start": "node index.js",
     "db:migrate": "node src/infrastructure/migrateCommand.js",
     "db:seed-demo": "node src/infrastructure/seedDemoData.js",
+    "users:seed-test": "node src/infrastructure/seedTestUsers.js",
     "admin:create": "node src/infrastructure/createInitialAdmin.js",
     "frontend:dev": "npm --prefix client run dev",
     "frontend:build": "npm --prefix client run build"

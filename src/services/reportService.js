@@ -1,6 +1,5 @@
-import { Op } from 'sequelize';
-import db from '#db';
 import { AppError } from '../infrastructure/errors/appError.js';
+import { reportRepository } from '../repositories/report/index.js';
 
 const dateRange = query => {
     const now = new Date();
@@ -15,23 +14,12 @@ const dateRange = query => {
 
 const loadRows = async query => {
     const { from, to } = dateRange(query);
-    const where = { plannedStartAt: { [Op.gte]: from, [Op.lte]: to } };
+    let status;
     if (query.status) {
         if (!['planned', 'in_progress', 'completed', 'cancelled'].includes(query.status)) throw new AppError('Неизвестный статус рейса', 'VALID_ERR', 400);
-        where.status = query.status;
+        status = query.status;
     }
-    const trips = await db.Trip.findAll({
-        where,
-        include: [
-            { model: db.Counterparty, as: 'counterparty', attributes: ['name'] },
-            { model: db.Cargo, as: 'cargo', attributes: ['name'] },
-            { model: db.Vehicle, as: 'vehicle', attributes: ['plateNumber'] },
-            { model: db.Driver, as: 'driver', attributes: ['fullName'] },
-            { model: db.TripExpense, as: 'expenses', attributes: ['amount'] }
-        ],
-        order: [['plannedStartAt', 'DESC']],
-        limit: 5000
-    });
+    const trips = await reportRepository.listTrips({ from, to, status });
     return trips.map(trip => {
         const row = trip.toJSON();
         const expenseCents = (row.expenses || []).reduce((total, item) => total + Math.round(Number(item.amount) * 100), 0);

@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'crypto';
-import db from '#db';
-import { findByEmail } from '../../repositories/user/index.js';
+import {
+    createRefreshSession,
+    findByEmail,
+    findRefreshSession,
+    findByGuid,
+    updateRefreshSession
+} from '../../repositories/user/index.js';
+import { withTransaction } from '../../repositories/index.js';
 import { comparePassword } from './passwordHelper.js';
 import { generateToken, generateRefreshToken, verifyRefreshToken } from '../jwtService.js';
 import { AppError } from '../../infrastructure/errors/appError.js';
@@ -19,7 +25,7 @@ const issueSession = async (user, transaction) => {
     const refreshToken = generateRefreshToken({ userId: user.guid, sessionId: sessionGuid, type: 'refresh' });
     const decoded = verifyRefreshToken(refreshToken);
 
-    await db.RefreshSession.create({
+    await createRefreshSession({
         guid: sessionGuid,
         userGuid: user.guid,
         tokenHash: hashToken(refreshToken),
@@ -46,7 +52,7 @@ export const authService = {
             throw new AppError('Неверный email или пароль', 'INVALID_CREDENTIALS', 401);
         }
 
-        return db.sequelize.transaction(transaction => issueSession(user, transaction));
+        return withTransaction(transaction => issueSession(user, transaction));
     },
 
     async refresh(refreshToken) {
@@ -63,20 +69,21 @@ export const authService = {
             throw new AppError('Недействительная сессия', 'UNAUTHORIZED', 401);
         }
 
-        return db.sequelize.transaction(async transaction => {
-            const session = await db.RefreshSession.findOne({
-                where: { guid: payload.sessionId, userGuid: payload.userId, revokedAt: null },
-                transaction,
-                lock: transaction.LOCK.UPDATE
-            });
+        return withTransaction(async transaction => {
+            const session = await findRefreshSession(
+                { guid: payload.sessionId, userGuid: payload.userId, revokedAt: null },
+                {
+                    transaction,
+                    lock: transaction.LOCK.UPDATE
+                }
+            );
 
-            const user = await db.User.findByPk(payload.userId, { transaction });
+            const user = await findByGuid(payload.userId, { transaction });
             if (!session || !user || !user.isActive || session.expiresAt <= new Date() || session.tokenHash !== hashToken(refreshToken)) {
                 throw new AppError('Сессия отозвана или истекла, войдите снова', 'UNAUTHORIZED', 401);
             }
 
-            session.revokedAt = new Date();
-            await session.save({ transaction });
+            await updateRefreshSession(session, { revokedAt: new Date() }, { transaction });
             return issueSession(user, transaction);
         });
     },
@@ -85,10 +92,9 @@ export const authService = {
         if (!refreshToken) return;
         try {
             const payload = verifyRefreshToken(refreshToken);
-            const session = await db.RefreshSession.findOne({ where: { guid: payload.sessionId, userGuid: payload.userId } });
+            const session = await findRefreshSession({ guid: payload.sessionId, userGuid: payload.userId });
             if (session && !session.revokedAt && session.tokenHash === hashToken(refreshToken)) {
-                session.revokedAt = new Date();
-                await session.save();
+                await updateRefreshSession(session, { revokedAt: new Date() });
             }
         } catch {
             // Logout remains successful even if the cookie is already invalid.

@@ -13,6 +13,109 @@ const tripIncludes = [
 ];
 
 export const tripRepository = {
+    withTransaction(callback) {
+        return db.sequelize.transaction(callback);
+    },
+
+    findDriverProfile(userGuid) {
+        return db.Driver.findOne({ where: { userGuid, isArchived: false } });
+    },
+
+    findResource(modelName, guid, options = {}) {
+        return db[modelName].findByPk(guid, options);
+    },
+
+    findTripRecord(guid, options = {}) {
+        return db.Trip.findByPk(guid, options);
+    },
+
+    findCargoAssignment(cargoGuid, excludeTripGuid, transaction) {
+        const where = { cargoGuid, status: { [Op.in]: ['planned', 'in_progress'] } };
+        if (excludeTripGuid) where.guid = { [Op.ne]: excludeTripGuid };
+        return db.Trip.findOne({ where, attributes: ['tripNumber'], transaction });
+    },
+
+    findResourceScheduleConflict(values, excludeTripGuid, transaction) {
+        const where = {
+            status: { [Op.in]: ['planned', 'in_progress'] },
+            plannedStartAt: { [Op.lt]: values.plannedEndAt },
+            plannedEndAt: { [Op.gt]: values.plannedStartAt },
+            [Op.or]: [
+                { vehicleGuid: values.vehicleGuid },
+                { driverGuid: values.driverGuid }
+            ]
+        };
+        if (excludeTripGuid) where.guid = { [Op.ne]: excludeTripGuid };
+        return db.Trip.findOne({ where, attributes: ['guid', 'tripNumber'], transaction });
+    },
+
+    findStops(where, options = {}) {
+        return db.TripStop.findAll({ where, ...options });
+    },
+
+    findOrderedStops(tripGuid, transaction) {
+        return db.TripStop.findAll({ where: { tripGuid }, order: [['orderIndex', 'ASC']], transaction, lock: transaction.LOCK.UPDATE });
+    },
+
+    findStopsAfterOrder(tripGuid, orderIndex, transaction) {
+        return db.TripStop.findAll({ where: { tripGuid, orderIndex: { [Op.gt]: orderIndex } }, order: [['orderIndex', 'ASC']], transaction, lock: transaction.LOCK.UPDATE });
+    },
+
+    findStopForTrip(stopGuid, tripGuid, transaction) {
+        return db.TripStop.findOne({ where: { guid: stopGuid, tripGuid }, transaction, lock: transaction.LOCK.UPDATE });
+    },
+
+    createTrip(values, options = {}) {
+        return db.Trip.create(values, options);
+    },
+
+    createStop(values, options = {}) {
+        return db.TripStop.create(values, options);
+    },
+
+    createEvent(values, options = {}) {
+        return db.TripEvent.create(values, options);
+    },
+
+    createExpense(values, options = {}) {
+        return db.TripExpense.create(values, options);
+    },
+
+    replaceStops(tripGuid, rows, transaction) {
+        return db.TripStop.destroy({ where: { tripGuid }, transaction })
+            .then(() => db.TripStop.bulkCreate(rows, { transaction }));
+    },
+
+    updateRecord(record, values, options = {}) {
+        return record.update(values, options);
+    },
+
+    destroyRecord(record, options = {}) {
+        return record.destroy(options);
+    },
+
+    updateResourceStatus(modelName, guid, status, transaction) {
+        return db[modelName].update({ status }, { where: { guid }, transaction });
+    },
+
+    findActiveResourceTrip(modelName, guid, excludeTripGuid, transaction) {
+        const where = { [modelName === 'Vehicle' ? 'vehicleGuid' : 'driverGuid']: guid, status: 'in_progress' };
+        if (excludeTripGuid) where.guid = { [Op.ne]: excludeTripGuid };
+        return db.Trip.findOne({ where, transaction });
+    },
+
+    findActiveResourceConflict(trip, transaction) {
+        return db.Trip.findOne({
+            where: {
+                guid: { [Op.ne]: trip.guid },
+                status: 'in_progress',
+                [Op.or]: [{ vehicleGuid: trip.vehicleGuid }, { driverGuid: trip.driverGuid }]
+            },
+            attributes: ['guid', 'tripNumber'],
+            transaction
+        });
+    },
+
     findByGuid(guid, options = {}) {
         return db.Trip.findByPk(guid, { include: tripIncludes, ...options });
     },

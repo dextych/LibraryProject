@@ -1,9 +1,9 @@
 import { randomUUID } from 'crypto';
 import { mkdir, readFile, rm, writeFile } from 'fs/promises';
 import path from 'path';
-import db from '#db';
 import { AppError } from '../infrastructure/errors/appError.js';
 import { tripService } from './tripService.js';
+import { tripAttachmentRepository } from '../repositories/tripAttachment/index.js';
 
 const storageRoot = path.resolve(process.env.UPLOAD_DIR || 'var/uploads');
 const supported = new Map([
@@ -26,7 +26,7 @@ export const tripAttachmentService = {
         await mkdir(path.dirname(absolutePath), { recursive: true });
         await writeFile(absolutePath, file.buffer, { flag: 'wx', mode: 0o600 });
         try {
-            return await db.TripAttachment.create({
+            return await tripAttachmentRepository.create({
                 tripGuid: trip.guid,
                 uploadedByGuid: user.guid,
                 fileName: safeOriginalName,
@@ -42,7 +42,7 @@ export const tripAttachmentService = {
 
     async get(tripGuid, attachmentGuid, user) {
         const trip = await tripService.get(tripGuid, user);
-        const attachment = await db.TripAttachment.findOne({ where: { guid: attachmentGuid, tripGuid: trip.guid } });
+        const attachment = await tripAttachmentRepository.findByGuidAndTrip(attachmentGuid, trip.guid);
         if (!attachment) throw new AppError('Файл не найден', 'NOT_FOUND', 404);
         const absolutePath = path.resolve(storageRoot, attachment.storagePath);
         if (!absolutePath.startsWith(`${storageRoot}${path.sep}`)) throw new AppError('Файл не найден', 'NOT_FOUND', 404);

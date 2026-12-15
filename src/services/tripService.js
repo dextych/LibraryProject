@@ -1,6 +1,4 @@
 import { randomUUID } from 'crypto';
-import { Op } from 'sequelize';
-import db from '#db';
 import { tripRepository } from '../repositories/trip/index.js';
 import { AppError } from '../infrastructure/errors/appError.js';
 import { heiGitMapsService } from './integrations/heiGitMapsService.js';
@@ -116,7 +114,7 @@ export const normalizeTripInput = (input, current = null) => {
     };
 };
 
-const findDriverProfile = userGuid => db.Driver.findOne({ where: { userGuid, isArchived: false } });
+const findDriverProfile = userGuid => tripRepository.findDriverProfile(userGuid);
 
 export const ensureAccess = async (trip, user) => {
     if (managers.has(user.role)) return;
@@ -130,54 +128,42 @@ export const assertCargoAssignmentAllowed = (cargo, counterpartyGuid, activeTrip
 };
 
 const validateAndLockResources = async (values, transaction, excludeTripGuid = null) => {
-    const vehicle = await db.Vehicle.findByPk(values.vehicleGuid, { transaction, lock: transaction.LOCK.UPDATE });
-    const driver = await db.Driver.findByPk(values.driverGuid, { transaction, lock: transaction.LOCK.UPDATE });
-    const cargo = await db.Cargo.findByPk(values.cargoGuid, { transaction, lock: transaction.LOCK.UPDATE });
-    const counterparty = await db.Counterparty.findByPk(values.counterpartyGuid, { transaction });
+    const lockOptions = { transaction, lock: transaction.LOCK.UPDATE };
+    const vehicle = await tripRepository.findResource('Vehicle', values.vehicleGuid, lockOptions);
+    const driver = await tripRepository.findResource('Driver', values.driverGuid, lockOptions);
+    const cargo = await tripRepository.findResource('Cargo', values.cargoGuid, lockOptions);
+    const counterparty = await tripRepository.findResource('Counterparty', values.counterpartyGuid, { transaction });
     if (!vehicle || vehicle.isArchived) throw new AppError('Транспортное средство не найдено', 'NOT_FOUND', 404);
     if (!driver || driver.isArchived) throw new AppError('Водитель не найден', 'NOT_FOUND', 404);
     if (!cargo || cargo.isArchived) throw new AppError('Груз не найден', 'NOT_FOUND', 404);
     if (!counterparty || counterparty.isArchived) throw new AppError('Контрагент не найден', 'NOT_FOUND', 404);
-    const cargoAssignmentWhere = { cargoGuid: values.cargoGuid, status: { [Op.in]: ['planned', 'in_progress'] } };
-    if (excludeTripGuid) cargoAssignmentWhere.guid = { [Op.ne]: excludeTripGuid };
-    const cargoAssignment = await db.Trip.findOne({ where: cargoAssignmentWhere, attributes: ['tripNumber'], transaction });
+    const cargoAssignment = await tripRepository.findCargoAssignment(values.cargoGuid, excludeTripGuid, transaction);
     assertCargoAssignmentAllowed(cargo, values.counterpartyGuid, cargoAssignment);
     if (vehicle.status === 'repair') throw new AppError('Нельзя назначить транспортное средство в ремонте', 'CONFLICT', 409);
     if (driver.status === 'vacation' || driver.status === 'sick') throw new AppError('Нельзя назначить водителя в отпуске или на больничном', 'CONFLICT', 409);
     if (Number(cargo.weightKg) > Number(vehicle.capacityKg)) throw new AppError('Вес груза превышает грузоподъемность транспортного средства', 'CONFLICT', 409);
     if (Number(cargo.volumeM3) > Number(vehicle.volumeM3)) throw new AppError('Объем груза превышает объем транспортного средства', 'CONFLICT', 409);
 
-    const overlapWhere = {
-        status: { [Op.in]: ['planned', 'in_progress'] },
-        plannedStartAt: { [Op.lt]: values.plannedEndAt },
-        plannedEndAt: { [Op.gt]: values.plannedStartAt },
-        [Op.or]: [
-            { vehicleGuid: values.vehicleGuid },
-            { driverGuid: values.driverGuid }
-        ]
-    };
-    if (excludeTripGuid) overlapWhere.guid = { [Op.ne]: excludeTripGuid };
-    const conflictingTrip = await db.Trip.findOne({ where: overlapWhere, attributes: ['guid', 'tripNumber'], transaction });
+    const conflictingTrip = await tripRepository.findResourceScheduleConflict(values, excludeTripGuid, transaction);
     if (conflictingTrip) throw new AppError(`Ресурс уже назначен на рейс ${conflictingTrip.tripNumber} в это время`, 'CONFLICT', 409);
     return { vehicle, driver };
 };
 
 const persistStops = async (trip, values, transaction) => {
     if (values.stops === undefined) {
-        const existing = await db.TripStop.findAll({ where: { tripGuid: trip.guid }, transaction });
+        const existing = await tripRepository.findStops({ tripGuid: trip.guid }, { transaction });
         for (const stop of existing) {
-            if (stop.stopType === 'origin') await stop.update({ address: values.origin.address, latitude: values.origin.latitude, longitude: values.origin.longitude }, { transaction });
-            if (stop.stopType === 'destination') await stop.update({ address: values.destination.address, latitude: values.destination.latitude, longitude: values.destination.longitude }, { transaction });
+            if (stop.stopType === 'origin') await tripRepository.updateRecord(stop, { address: values.origin.address, latitude: values.origin.latitude, longitude: values.origin.longitude }, { transaction });
+            if (stop.stopType === 'destination') await tripRepository.updateRecord(stop, { address: values.destination.address, latitude: values.destination.latitude, longitude: values.destination.longitude }, { transaction });
         }
         return;
     }
-    await db.TripStop.destroy({ where: { tripGuid: trip.guid }, transaction });
     const rows = [
         { stopType: 'origin', address: values.origin.address, latitude: values.origin.latitude, longitude: values.origin.longitude },
         ...values.stops.map(stop => ({ ...stop })),
         { stopType: 'destination', address: values.destination.address, latitude: values.destination.latitude, longitude: values.destination.longitude }
     ];
-    await db.TripStop.bulkCreate(rows.map((stop, orderIndex) => ({
+    await tripRepository.replaceStops(trip.guid, rows.map((stop, orderIndex) => ({
         tripGuid: trip.guid,
         orderIndex,
         stopType: stop.stopType,
@@ -189,10 +175,10 @@ const persistStops = async (trip, values, transaction) => {
         providerPlaceId: stop.providerPlaceId || null,
         isSuggested: Boolean(stop.isSuggested),
         isConfirmed: true
-    })), { transaction });
+    })), transaction);
 };
 
-const addEvent = (trip, actorGuid, eventType, oldStatus, newStatus, metadata = {}, transaction) => db.TripEvent.create({
+const addEvent = (trip, actorGuid, eventType, oldStatus, newStatus, metadata = {}, transaction) => tripRepository.createEvent({
     tripGuid: trip.guid,
     actorGuid,
     eventType,
@@ -333,7 +319,7 @@ export const tripService = {
                 const geocoded = await heiGitMapsService.geocode(stop.address);
                 latitude = geocoded.latitude;
                 longitude = geocoded.longitude;
-                await stop.update({ latitude, longitude });
+                await tripRepository.updateRecord(stop, { latitude, longitude });
             }
             routePoints.push({ latitude, longitude });
         }
@@ -341,12 +327,12 @@ export const tripService = {
 
         const route = await heiGitMapsService.directions(routePoints, trip.vehicle);
         const durationMinutes = Math.round(route.durationMinutes);
-        await db.sequelize.transaction(async transaction => {
-            const current = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const current = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!current || current.status !== 'planned') throw new AppError('Маршрут можно сохранить только для запланированного рейса', 'CONFLICT', 409);
             const origin = stops.find(stop => stop.stopType === 'origin');
             const destination = stops.find(stop => stop.stopType === 'destination');
-            await current.update({
+            await tripRepository.updateRecord(current, {
                 originLatitude: origin?.latitude ?? routePoints[0].latitude,
                 originLongitude: origin?.longitude ?? routePoints[0].longitude,
                 destinationLatitude: destination?.latitude ?? routePoints.at(-1).latitude,
@@ -432,11 +418,11 @@ export const tripService = {
             address = `Точка на карте (${latitude.toFixed(5)}, ${longitude.toFixed(5)})`;
         }
 
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             if (trip.status !== 'planned') throw new AppError('Добавлять остановки можно только в запланированный рейс', 'CONFLICT', 409);
-            const existingStops = await db.TripStop.findAll({ where: { tripGuid: guid }, order: [['orderIndex', 'ASC']], transaction, lock: transaction.LOCK.UPDATE });
+            const existingStops = await tripRepository.findOrderedStops(guid, transaction);
             const routeCoordinates = trip.routeGeometry?.coordinates || [];
             const newProgress = routeCoordinates.length > 1 ? routeProgressForPoint(routeCoordinates, longitude, latitude) : null;
             const destinationIndex = existingStops.findIndex(stop => stop.stopType === 'destination');
@@ -450,9 +436,9 @@ export const tripService = {
                 if (candidateIndex >= 0) insertIndex = Math.max(1, candidateIndex);
             }
             for (const stop of existingStops.filter(item => item.orderIndex >= insertIndex).sort((left, right) => right.orderIndex - left.orderIndex)) {
-                await stop.update({ orderIndex: stop.orderIndex + 1 }, { transaction });
+                await tripRepository.updateRecord(stop, { orderIndex: stop.orderIndex + 1 }, { transaction });
             }
-            await db.TripStop.create({
+            await tripRepository.createStop({
                 tripGuid: guid,
                 orderIndex: insertIndex,
                 stopType: 'rest',
@@ -464,7 +450,7 @@ export const tripService = {
                 isSuggested: false,
                 isConfirmed: true
             }, { transaction });
-            await trip.update({ routeCalculatedAt: null }, { transaction });
+            await tripRepository.updateRecord(trip, { routeCalculatedAt: null }, { transaction });
             await addEvent(trip, user.guid, 'custom_rest_stop_added', trip.status, trip.status, { address, name }, transaction);
         });
         return this.get(guid, user);
@@ -474,17 +460,17 @@ export const tripService = {
         ensureGuid(guid);
         ensureGuid(stopGuid);
         if (!managers.has(user.role)) throw new AppError('Удалять остановки может только логист или администратор', 'FORBIDDEN', 403);
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             if (trip.status !== 'planned') throw new AppError('Удалять остановки можно только из запланированного рейса', 'CONFLICT', 409);
-            const stop = await db.TripStop.findOne({ where: { guid: stopGuid, tripGuid: guid }, transaction, lock: transaction.LOCK.UPDATE });
+            const stop = await tripRepository.findStopForTrip(stopGuid, guid, transaction);
             if (!stop || stop.stopType !== 'rest') throw new AppError('Точка отдыха не найдена', 'NOT_FOUND', 404);
             const removedOrderIndex = stop.orderIndex;
-            await stop.destroy({ transaction });
-            const laterStops = await db.TripStop.findAll({ where: { tripGuid: guid, orderIndex: { [Op.gt]: removedOrderIndex } }, order: [['orderIndex', 'ASC']], transaction, lock: transaction.LOCK.UPDATE });
-            for (const item of laterStops) await item.update({ orderIndex: item.orderIndex - 1 }, { transaction });
-            await trip.update({ routeCalculatedAt: null }, { transaction });
+            await tripRepository.destroyRecord(stop, { transaction });
+            const laterStops = await tripRepository.findStopsAfterOrder(guid, removedOrderIndex, transaction);
+            for (const item of laterStops) await tripRepository.updateRecord(item, { orderIndex: item.orderIndex - 1 }, { transaction });
+            await tripRepository.updateRecord(trip, { routeCalculatedAt: null }, { transaction });
             await addEvent(trip, user.guid, 'rest_stop_removed', trip.status, trip.status, { stopGuid }, transaction);
         });
         return this.get(guid, user);
@@ -511,11 +497,11 @@ export const tripService = {
         const providerPlaceId = typeof input.providerPlaceId === 'string' ? input.providerPlaceId.slice(0, 180) : null;
         const comment = typeof input.comment === 'string' ? input.comment.trim().slice(0, 500) || null : null;
 
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             if (trip.status !== 'planned') throw new AppError('Добавлять остановки можно только в запланированный рейс', 'CONFLICT', 409);
-            const existingStops = await db.TripStop.findAll({ where: { tripGuid: guid }, order: [['orderIndex', 'ASC']], transaction, lock: transaction.LOCK.UPDATE });
+            const existingStops = await tripRepository.findOrderedStops(guid, transaction);
             const routeCoordinates = trip.routeGeometry?.coordinates || [];
             const newProgress = routeCoordinates.length > 1 ? routeProgressForPoint(routeCoordinates, longitude, latitude) : null;
             let insertIndex = Math.max(1, existingStops.findIndex(stop => stop.stopType === 'destination'));
@@ -528,9 +514,9 @@ export const tripService = {
                 if (candidateIndex >= 0) insertIndex = Math.max(1, candidateIndex);
             }
             for (const stop of existingStops.filter(item => item.orderIndex >= insertIndex).sort((left, right) => right.orderIndex - left.orderIndex)) {
-                await stop.update({ orderIndex: stop.orderIndex + 1 }, { transaction });
+                await tripRepository.updateRecord(stop, { orderIndex: stop.orderIndex + 1 }, { transaction });
             }
-            await db.TripStop.create({
+            await tripRepository.createStop({
                 tripGuid: guid,
                 orderIndex: insertIndex,
                 stopType: 'rest',
@@ -543,7 +529,7 @@ export const tripService = {
                 isSuggested: true,
                 isConfirmed: true
             }, { transaction });
-            await trip.update({ routeCalculatedAt: null }, { transaction });
+            await tripRepository.updateRecord(trip, { routeCalculatedAt: null }, { transaction });
             await addEvent(trip, user.guid, 'rest_stop_confirmed', trip.status, trip.status, { providerPlaceId, name: name || address }, transaction);
         });
         return this.get(guid, user);
@@ -552,10 +538,10 @@ export const tripService = {
     async create(input, user) {
         if (!managers.has(user.role)) throw new AppError('Создавать рейсы может только логист или администратор', 'FORBIDDEN', 403);
         const values = normalizeTripInput(input);
-        const trip = await db.sequelize.transaction(async transaction => {
+        const trip = await tripRepository.withTransaction(async transaction => {
             await validateAndLockResources(values, transaction);
             const year = values.plannedStartAt.getUTCFullYear();
-            const created = await db.Trip.create({
+            const created = await tripRepository.createTrip({
                 tripNumber: `LC-${year}-${randomUUID().slice(0, 8).toUpperCase()}`,
                 counterpartyGuid: values.counterpartyGuid,
                 cargoGuid: values.cargoGuid,
@@ -585,14 +571,14 @@ export const tripService = {
     async update(guid, input, user) {
         if (!managers.has(user.role)) throw new AppError('Изменять рейсы может только логист или администратор', 'FORBIDDEN', 403);
         ensureGuid(guid);
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             if (trip.status !== 'planned') throw new AppError('Изменять можно только запланированный рейс', 'CONFLICT', 409);
             const values = normalizeTripInput(input, trip);
             await validateAndLockResources(values, transaction, trip.guid);
             const previousStatus = trip.status;
-            await trip.update({
+            await tripRepository.updateRecord(trip, {
                 counterpartyGuid: values.counterpartyGuid,
                 cargoGuid: values.cargoGuid,
                 vehicleGuid: values.vehicleGuid,
@@ -623,11 +609,11 @@ export const tripService = {
     async cancel(guid, user) {
         if (!managers.has(user.role)) throw new AppError('Отменять рейсы может только логист или администратор', 'FORBIDDEN', 403);
         ensureGuid(guid);
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             if (trip.status !== 'planned') throw new AppError('Отменить можно только запланированный рейс', 'CONFLICT', 409);
-            await trip.update({ status: 'cancelled' }, { transaction });
+            await tripRepository.updateRecord(trip, { status: 'cancelled' }, { transaction });
             await addEvent(trip, user.guid, 'cancelled', 'planned', 'cancelled', {}, transaction);
         });
         return this.get(guid, user);
@@ -635,28 +621,20 @@ export const tripService = {
 
     async start(guid, user) {
         ensureGuid(guid);
-        const trip = await db.sequelize.transaction(async transaction => {
-            const current = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        const trip = await tripRepository.withTransaction(async transaction => {
+            const current = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!current) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             await ensureAccess(current, user);
             if (current.status !== 'planned') throw new AppError('Начать можно только запланированный рейс', 'CONFLICT', 409);
-            const vehicle = await db.Vehicle.findByPk(current.vehicleGuid, { transaction, lock: transaction.LOCK.UPDATE });
-            const driver = await db.Driver.findByPk(current.driverGuid, { transaction, lock: transaction.LOCK.UPDATE });
+            const vehicle = await tripRepository.findResource('Vehicle', current.vehicleGuid, { transaction, lock: transaction.LOCK.UPDATE });
+            const driver = await tripRepository.findResource('Driver', current.driverGuid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!vehicle || vehicle.status === 'repair') throw new AppError('Транспортное средство недоступно', 'CONFLICT', 409);
             if (!driver || ['vacation', 'sick'].includes(driver.status)) throw new AppError('Водитель недоступен', 'CONFLICT', 409);
-            const activeConflict = await db.Trip.findOne({
-                where: {
-                    guid: { [Op.ne]: current.guid },
-                    status: 'in_progress',
-                    [Op.or]: [{ vehicleGuid: current.vehicleGuid }, { driverGuid: current.driverGuid }]
-                },
-                attributes: ['guid', 'tripNumber'],
-                transaction
-            });
+            const activeConflict = await tripRepository.findActiveResourceConflict(current, transaction);
             if (activeConflict) throw new AppError(`Ресурс уже используется в рейсе ${activeConflict.tripNumber}`, 'CONFLICT', 409);
-            await current.update({ status: 'in_progress', actualStartAt: new Date() }, { transaction });
-            await vehicle.update({ status: 'on_trip' }, { transaction });
-            await driver.update({ status: 'on_trip' }, { transaction });
+            await tripRepository.updateRecord(current, { status: 'in_progress', actualStartAt: new Date() }, { transaction });
+            await tripRepository.updateRecord(vehicle, { status: 'on_trip' }, { transaction });
+            await tripRepository.updateRecord(driver, { status: 'on_trip' }, { transaction });
             await addEvent(current, user.guid, 'started', 'planned', 'in_progress', {}, transaction);
             return current;
         });
@@ -673,12 +651,12 @@ export const tripService = {
         for (const key of allowed) if (input[key] !== undefined) values[key] = decimal(input[key], key, { nullable: false });
         if (!Object.keys(values).length) throw new AppError('Передайте фактический пробег и/или расход топлива', 'VALID_ERR', 400);
 
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             await ensureAccess(trip, user);
             if (trip.status !== 'in_progress') throw new AppError('Вносить фактические данные можно только по рейсу в пути', 'CONFLICT', 409);
-            await trip.update(values, { transaction });
+            await tripRepository.updateRecord(trip, values, { transaction });
             await addEvent(trip, user.guid, 'actuals_updated', trip.status, trip.status, values, transaction);
         });
         return this.get(guid, user);
@@ -692,17 +670,17 @@ export const tripService = {
         if (input?.comment !== undefined && (typeof input.comment !== 'string' || input.comment.length > 1000)) {
             throw new AppError('Комментарий должен быть не длиннее 1000 символов', 'VALID_ERR', 400);
         }
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             await ensureAccess(trip, user);
             if (trip.status !== 'in_progress') throw new AppError('Отмечать точки можно только в рейсе', 'CONFLICT', 409);
             if (input?.stopGuid) {
                 ensureGuid(input.stopGuid);
-                const stop = await db.TripStop.findOne({ where: { guid: input.stopGuid, tripGuid: trip.guid }, transaction, lock: transaction.LOCK.UPDATE });
+                const stop = await tripRepository.findStopForTrip(input.stopGuid, trip.guid, transaction);
                 if (!stop) throw new AppError('Точка маршрута не найдена', 'NOT_FOUND', 404);
                 if (stop.actualArrivalAt) throw new AppError('Прибытие в эту точку уже зафиксировано', 'CONFLICT', 409);
-                await stop.update({ actualArrivalAt: new Date() }, { transaction });
+                await tripRepository.updateRecord(stop, { actualArrivalAt: new Date() }, { transaction });
                 await addEvent(trip, user.guid, 'stop_arrived', trip.status, trip.status, { stopGuid: stop.guid, address: stop.address, comment: input?.comment?.trim() || null }, transaction);
             } else {
                 await addEvent(trip, user.guid, 'checkpoint', trip.status, trip.status, { comment: input?.comment?.trim() || null }, transaction);
@@ -724,12 +702,12 @@ export const tripService = {
         if (input.comment !== undefined && (typeof input.comment !== 'string' || input.comment.length > 500)) {
             throw new AppError('Комментарий должен быть не длиннее 500 символов', 'VALID_ERR', 400);
         }
-        await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             await ensureAccess(trip, user);
             if (trip.status !== 'in_progress') throw new AppError('Добавлять расходы можно только по рейсу в пути', 'CONFLICT', 409);
-            await db.TripExpense.create({
+            await tripRepository.createExpense({
                 tripGuid: trip.guid,
                 createdByGuid: user.guid,
                 category: input.category,
@@ -744,23 +722,23 @@ export const tripService = {
 
     async complete(guid, user) {
         ensureGuid(guid);
-        const completedTrip = await db.sequelize.transaction(async transaction => {
-            const trip = await db.Trip.findByPk(guid, { transaction, lock: transaction.LOCK.UPDATE });
+        const completedTrip = await tripRepository.withTransaction(async transaction => {
+            const trip = await tripRepository.findTripRecord(guid, { transaction, lock: transaction.LOCK.UPDATE });
             if (!trip) throw new AppError('Рейс не найден', 'NOT_FOUND', 404);
             await ensureAccess(trip, user);
             if (trip.status !== 'in_progress') throw new AppError('Завершить можно только рейс в пути', 'CONFLICT', 409);
             if (trip.actualDistanceKm === null || trip.actualFuelLiters === null) {
                 throw new AppError('Перед завершением укажите фактический пробег и расход топлива', 'VALID_ERR', 400);
             }
-            await db.Vehicle.findByPk(trip.vehicleGuid, { transaction, lock: transaction.LOCK.UPDATE });
-            await db.Driver.findByPk(trip.driverGuid, { transaction, lock: transaction.LOCK.UPDATE });
-            await trip.update({ status: 'completed', actualEndAt: new Date() }, { transaction });
+            await tripRepository.findResource('Vehicle', trip.vehicleGuid, { transaction, lock: transaction.LOCK.UPDATE });
+            await tripRepository.findResource('Driver', trip.driverGuid, { transaction, lock: transaction.LOCK.UPDATE });
+            await tripRepository.updateRecord(trip, { status: 'completed', actualEndAt: new Date() }, { transaction });
             await addEvent(trip, user.guid, 'completed', 'in_progress', 'completed', {}, transaction);
 
-            const activeVehicleTrip = await db.Trip.findOne({ where: { guid: { [Op.ne]: trip.guid }, vehicleGuid: trip.vehicleGuid, status: 'in_progress' }, transaction });
-            const activeDriverTrip = await db.Trip.findOne({ where: { guid: { [Op.ne]: trip.guid }, driverGuid: trip.driverGuid, status: 'in_progress' }, transaction });
-            if (!activeVehicleTrip) await db.Vehicle.update({ status: 'available' }, { where: { guid: trip.vehicleGuid }, transaction });
-            if (!activeDriverTrip) await db.Driver.update({ status: 'available' }, { where: { guid: trip.driverGuid }, transaction });
+            const activeVehicleTrip = await tripRepository.findActiveResourceTrip('Vehicle', trip.vehicleGuid, trip.guid, transaction);
+            const activeDriverTrip = await tripRepository.findActiveResourceTrip('Driver', trip.driverGuid, trip.guid, transaction);
+            if (!activeVehicleTrip) await tripRepository.updateResourceStatus('Vehicle', trip.vehicleGuid, 'available', transaction);
+            if (!activeDriverTrip) await tripRepository.updateResourceStatus('Driver', trip.driverGuid, 'available', transaction);
             return trip;
         });
         return this.get(completedTrip.guid, user);
